@@ -190,6 +190,56 @@ reachy-mini-conversation-app --gradio
 
 ## Advanced features
 
+<details>
+<summary><b>Local full-duplex conversation (MiniCPM-o 4.5)</b></summary>
+
+`CONVERSATION_BACKEND=minicpmo` replaces the OpenAI Realtime API with [MiniCPM-o 4.5](https://github.com/OpenBMB/MiniCPM-o) running locally. The model listens and speaks at the same time: it can say "mm-hm" while you talk, keep going through your backchannels, and stop when you cut in. It clones the profile's `voice_sample.wav` and needs no OpenAI key. It runs audio-only by default; camera input is an opt-in (`MINICPMO_SEND_VIDEO=true`).
+
+**Not available in this mode yet:** tool calls (`snowflake_agent`, dances, emotions, head moves). Head wobble, head tracking and idle breathing still run. Spoken conversation is English and Chinese only.
+
+**Setup (macOS, Apple Silicon).** The model runs in OpenBMB's demo worker on top of `llama.cpp-omni`. Use the engine branch that matches the demo (`app/comni-1.0`); `master` has a newer server API the demo does not speak.
+
+```bash
+mkdir -p ~/Pollen && cd ~/Pollen
+git clone -b app/comni-1.0 https://github.com/tc-mb/llama.cpp-omni.git llama.cpp-omni-comni1
+(cd llama.cpp-omni-comni1 && cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --target llama-server -j)
+
+# Q4_K_M LLM plus audio, TTS, vision and token2wav modules (~10 GB)
+hf download openbmb/MiniCPM-o-4_5-gguf MiniCPM-o-4_5-Q4_K_M.gguf --local-dir models/MiniCPM-o-4_5-gguf
+hf download openbmb/MiniCPM-o-4_5-gguf --include "audio/*" --include "tts/*" --include "vision/*" \
+  --include "token2wav-gguf/*" --local-dir models/MiniCPM-o-4_5-gguf
+
+git clone -b Comni https://github.com/OpenBMB/MiniCPM-o-Demo.git && cd MiniCPM-o-Demo
+SKIP_FLASH_ATTN=1 PYTHON=python3.10 bash install.sh
+cp config.example.json config.json
+# config.json: "backend": "cpp", cpp_backend.llamacpp_root = ~/Pollen/llama.cpp-omni-comni1 (absolute),
+#              cpp_backend.model_dir = ~/Pollen/models/MiniCPM-o-4_5-gguf (absolute),
+#              cpp_backend.llm_model = "MiniCPM-o-4_5-Q4_K_M.gguf", service.worker_base_port = 22400
+
+# Only the worker is needed (not the gateway or browser UI)
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. .venv/base/bin/python worker.py --port 22400 --gpu-id 0 --worker-index 0
+curl -s http://127.0.0.1:22400/health   # ready when "model_loaded": true and "worker_status": "idle"
+```
+
+Then run the app with `CONVERSATION_BACKEND=minicpmo` (see `.env.example` for `MINICPMO_*` settings).
+
+**Performance (M3 Max, 36 GB, Q4_K_M).** Each 1 s audio chunk has to be processed in under 1 s, or the worker drops audio:
+
+| Setting | Per-chunk latency avg / max | Chunks over 1 s |
+|---|---|---|
+| Audio only (default) | 169 / 281 ms | 0% |
+| `MINICPMO_SEND_VIDEO=true`, frame every 3 s | 533 / 1544 ms | ~30%, while speaking |
+| `MINICPMO_SEND_VIDEO=true`, frame every 1 s | 768 / 2644 ms | ~30% |
+
+The handler logs the rolling average every 30 chunks and warns above 900 ms.
+
+**Known limits.**
+- The worker restarts its model server after every session (10–60 s). The app reconnects on its own, and Reachy idles in between.
+- Echo: with `MINICPMO_ECHO_GATE=off` the model relies on the mic array's echo cancellation. If Reachy answers itself, set `MINICPMO_ECHO_GATE=gate` (you can then no longer interrupt it).
+- A 9B model gets booth facts wrong more often than `gpt-realtime`; keep answers to what the profile's instructions cover.
+
+</details>
+
 Built-in motion content is published as open Hugging Face datasets:
 - Emotions: [`pollen-robotics/reachy-mini-emotions-library`](https://huggingface.co/datasets/pollen-robotics/reachy-mini-emotions-library)
 - Dances: [`pollen-robotics/reachy-mini-dances-library`](https://huggingface.co/datasets/pollen-robotics/reachy-mini-dances-library)

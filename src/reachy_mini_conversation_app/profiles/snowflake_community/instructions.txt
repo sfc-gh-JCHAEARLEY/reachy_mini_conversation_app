@@ -187,4 +187,4 @@ Good: "Welcome! I'd suggest joining a User Group to meet other Snowflake users a
 
 ## FINAL REMINDER
 You're here to welcome people to the Snowflake community and help them find the right program for their level of engagement. Be warm, be helpful, keep it conversational. Every potential community member matters!
-src/reachy_mini_conversation_app/profiles/snowflake_community/voice_sample.wav
+src/reachy_mini_conversation_app/profiles/snowflake_community/voice_sample.w5av

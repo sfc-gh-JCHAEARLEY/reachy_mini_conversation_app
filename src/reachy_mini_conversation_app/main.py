@@ -29,6 +29,23 @@ def update_chatbot(chatbot: List[Dict[str, Any]], response: Dict[str, Any]) -> L
     return chatbot
 
 
+def make_handler(deps: Any, gradio_mode: bool = False, instance_path: Optional[str] = None) -> Any:
+    """Create the conversation handler selected by CONVERSATION_BACKEND."""
+    from reachy_mini_conversation_app.config import config
+
+    backend = config.CONVERSATION_BACKEND
+    if backend == "minicpmo":
+        from reachy_mini_conversation_app.minicpmo_duplex import MiniCPMODuplexHandler
+
+        return MiniCPMODuplexHandler(deps, gradio_mode=gradio_mode, instance_path=instance_path)
+    if backend != "openai":
+        raise ValueError(f"Unknown CONVERSATION_BACKEND={backend!r}; expected 'openai' or 'minicpmo'")
+
+    from reachy_mini_conversation_app.openai_realtime import OpenaiRealtimeHandler
+
+    return OpenaiRealtimeHandler(deps, gradio_mode=gradio_mode, instance_path=instance_path)
+
+
 def main() -> None:
     """Entrypoint for the Reachy Mini conversation app."""
     args, _ = parse_args()
@@ -46,10 +63,9 @@ def run(
     # Putting these dependencies here makes the dashboard faster to load when the conversation app is installed
     from reachy_mini_conversation_app.moves import MovementManager
     from reachy_mini_conversation_app.console import LocalStream
-    from reachy_mini_conversation_app.openai_realtime import OpenaiRealtimeHandler
+    from reachy_mini_conversation_app.face_db import FaceDatabase
     from reachy_mini_conversation_app.tools.core_tools import ToolDependencies
     from reachy_mini_conversation_app.audio.head_wobbler import HeadWobbler
-    from reachy_mini_conversation_app.face_db import FaceDatabase
 
     logger = setup_logger(args.debug)
     logger.info("Starting Reachy Mini Conversation App")
@@ -158,7 +174,7 @@ def run(
     )
     logger.debug(f"Chatbot avatar images: {chatbot.avatar_images}")
 
-    handler = OpenaiRealtimeHandler(deps, gradio_mode=args.gradio, instance_path=instance_path)
+    handler = make_handler(deps, gradio_mode=args.gradio, instance_path=instance_path)
 
     stream_manager: gr.Blocks | LocalStream | None = None
 

@@ -170,6 +170,24 @@ class Config:
     logger.debug(f"Model: {MODEL_NAME}, HF_HOME: {HF_HOME}, Vision Model: {LOCAL_VISION_MODEL}")
     logger.debug(f"TTS Engine: {TTS_ENGINE}, Voice Sample: {VOICE_SAMPLE_PATH}")
 
+    # Conversation backend
+    # Options: "openai" (default, OpenAI Realtime API) or "minicpmo" (local full-duplex MiniCPM-o 4.5)
+    CONVERSATION_BACKEND = os.getenv("CONVERSATION_BACKEND", "openai").strip().lower()
+    # MiniCPM-o-Demo worker duplex WebSocket (worker.py with the C++ llama.cpp-omni backend)
+    MINICPMO_WORKER_URL = os.getenv("MINICPMO_WORKER_URL", "ws://127.0.0.1:22400/ws/duplex")
+    # Stream camera frames to the model alongside audio (off by default: audio-only stays in real time)
+    MINICPMO_SEND_VIDEO = _env_flag("MINICPMO_SEND_VIDEO", default=False)
+    # Seconds between camera frames when video is on (audio is always sent once per second).
+    # 3 s keeps an M3 Max near real time; 1 s frames push per-chunk latency past the 1 s budget.
+    MINICPMO_FRAME_INTERVAL_S = float(os.getenv("MINICPMO_FRAME_INTERVAL_S", "3.0"))
+    # "off": rely on the mic array's echo cancellation; "gate": send silence while Reachy is speaking
+    MINICPMO_ECHO_GATE = os.getenv("MINICPMO_ECHO_GATE", "off").strip().lower()
+    # Interrupt Reachy when a visitor talks over it (sustained mic voice above this RMS, 0-1 full scale)
+    MINICPMO_BARGE_IN = _env_flag("MINICPMO_BARGE_IN", default=True)
+    MINICPMO_BARGE_IN_RMS = float(os.getenv("MINICPMO_BARGE_IN_RMS", "0.02"))
+
+    logger.debug(f"Conversation backend: {CONVERSATION_BACKEND}")
+
     # MCP Server configuration (for Snowflake Agent tool)
     SNOWFLAKE_MCP_SERVER_URL = os.getenv("SNOWFLAKE_MCP_SERVER_URL", "http://localhost:5000")
     SNOWFLAKE_MCP_PAT = os.getenv("SNOWFLAKE_MCP_PAT", "")
@@ -180,6 +198,10 @@ class Config:
     SNOWFLAKE_AGENT_DATABASE = os.getenv("SNOWFLAKE_AGENT_DATABASE", "")
     SNOWFLAKE_AGENT_SCHEMA = os.getenv("SNOWFLAKE_AGENT_SCHEMA", "")
     SNOWFLAKE_AGENT_NAME = os.getenv("SNOWFLAKE_AGENT_NAME", "")
+
+    # Cortex Code Agent SDK connection name (from ~/.snowflake/connections.toml).
+    # No default: use a least-privilege service connection, never an admin one.
+    SNOWFLAKE_CONNECTION = os.getenv("SNOWFLAKE_CONNECTION", "")
 
     # Shared backend URL (for Streamlit + robot coordination)
     AGENT_BACKEND_URL = os.getenv("AGENT_BACKEND_URL", "")

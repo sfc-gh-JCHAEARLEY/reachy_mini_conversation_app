@@ -134,7 +134,7 @@ def get_voice_sample_path() -> str | None:
     profile = config.REACHY_MINI_CUSTOM_PROFILE
     if profile:
         try:
-            sample_file = PROFILES_DIRECTORY / profile / VOICE_SAMPLE_FILENAME
+            sample_file = config.PROFILES_DIRECTORY / profile / VOICE_SAMPLE_FILENAME
             if sample_file.exists():
                 logger.debug(f"Using voice sample from profile: {sample_file}")
                 return str(sample_file)

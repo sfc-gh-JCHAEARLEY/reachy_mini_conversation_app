@@ -1,0 +1,134 @@
+diff --git a/core/processors/cpp_backend.py b/core/processors/cpp_backend.py
+index 8979f9c..cff8193 100644
+--- a/core/processors/cpp_backend.py
++++ b/core/processors/cpp_backend.py
+@@ -233,6 +233,13 @@ class CppBackendWorker:
+         self._sent_wav_files: set = set()
+         self._last_kv_cache_length: int = 0
+ 
++        # Persona requested by the last duplex prepare (system prompt + voice). omni_init is the
++        # only place the C++ server takes them, so they are kept here and re-applied on every
++        # (re)start; otherwise full_reinit after each session reverts to the built-in defaults.
++        self._session_system_content: Any = None
++        self._session_lang: Optional[str] = None
++        self._session_ref_audio_digest: Optional[str] = None
++
+     # ================================================================
+     # Model loading (maps to omni_init)
+     # ================================================================
+@@ -252,7 +259,12 @@ class CppBackendWorker:
+         )
+ 
+         self._start_cpp_server()
+-        self._call_omni_init(media_type=2, duplex_mode=True)
++        self._call_omni_init(
++            media_type=2,
++            duplex_mode=True,
++            lang=self._session_lang,
++            system_content=self._session_system_content,
++        )
+         self._last_duplex_mode = True
+ 
+         self.state.status = WorkerStatus.IDLE
+@@ -305,11 +317,65 @@ class CppBackendWorker:
+         if lang:
+             self._last_lang = lang
+ 
++        self._apply_duplex_persona(
++            system_content=system_content if system_content is not None else system_prompt_text,
++            ref_audio_path=prompt_wav_path or ref_audio_path,
++            lang=lang,
++        )
++
+         os.makedirs(os.path.join(self._output_dir, "tts_wav"), exist_ok=True)
+         os.makedirs(os.path.join(self._output_dir, "tts_txt"), exist_ok=True)
+         os.makedirs(os.path.join(self._output_dir, "llm_debug"), exist_ok=True)
+         return system_prompt_text or "Streaming Duplex Conversation."
+ 
++    def _apply_duplex_persona(
++        self,
++        system_content: Any,
++        ref_audio_path: Optional[str],
++        lang: Optional[str],
++    ) -> None:
++        """Restart the C++ server with a new system prompt / voice when prepare asks for one.
++
++        update_session_config cannot be used here (BUG FIX 3: it clears the KV cache and the
++        next prefill segfaults), so a changed persona goes through a clean restart + omni_init,
++        the same path full_reinit uses. Unchanged personas cost nothing.
++        """
++        import hashlib
++
++        digest = None
++        if ref_audio_path and os.path.exists(ref_audio_path):
++            with open(ref_audio_path, "rb") as f:
++                digest = hashlib.sha1(f.read()).hexdigest()
++
++        content_changed = system_content != self._session_system_content
++        voice_changed = digest is not None and digest != self._session_ref_audio_digest
++        if not content_changed and not voice_changed:
++            return
++
++        if voice_changed:
++            # The worker deletes its temp upload after prepare; keep a copy for later restarts.
++            persisted = os.path.join(self._temp_dir, f"persona_ref_{digest[:12]}.wav")
++            if not os.path.exists(persisted):
++                shutil.copyfile(ref_audio_path, persisted)
++            self.ref_audio_path = persisted
++            self._session_ref_audio_digest = digest
++        self._session_system_content = system_content
++        self._session_lang = lang or self._session_lang
++
++        logger.info(
++            "duplex persona changed (prompt=%s, voice=%s); restarting llama-server",
++            content_changed, voice_changed,
++        )
++        self._stop_cpp_server()
++        self._start_cpp_server()
++        self._call_omni_init(
++            media_type=2,
++            duplex_mode=True,
++            lang=self._session_lang,
++            system_content=self._session_system_content,
++        )
++        self._last_duplex_mode = True
++
+     def duplex_prefill(
+         self,
+         audio_waveform: Optional[np.ndarray] = None,
+@@ -504,7 +570,12 @@ class CppBackendWorker:
+             self._stop_cpp_server()
+             logger.info("full_reinit: restarting llama-server...")
+             self._start_cpp_server()
+-            self._call_omni_init(media_type=2, duplex_mode=True)
++            self._call_omni_init(
++                media_type=2,
++                duplex_mode=True,
++                lang=self._session_lang,
++                system_content=self._session_system_content,
++            )
+             self._last_duplex_mode = True
+             self._last_media_type = 2
+             logger.info("full_reinit: omni context re-initialized successfully")
+@@ -952,7 +1023,7 @@ class CppBackendWorker:
+ 
+         cmd = [
+             server_bin,
+-            "--host", "0.0.0.0",
++            "--host", "127.0.0.1",
+             "--port", str(self._cpp_server_port),
+             "--model", model_path,
+             "--ctx-size", str(self.ctx_size),
+diff --git a/worker.py b/worker.py
+index ebffef4..64b9478 100644
+--- a/worker.py
++++ b/worker.py
+@@ -2692,7 +2692,7 @@ def main():
+ 
+     parser = argparse.ArgumentParser(description="MiniCPMO45 Worker")
+     parser.add_argument("--port", type=int, default=None, help=f"Worker port (default: from config, base={cfg.worker_base_port})")
+-    parser.add_argument("--host", type=str, default="0.0.0.0", help="Host")
++    parser.add_argument("--host", type=str, default="127.0.0.1", help="Host")
+     parser.add_argument("--model-path", type=str, default=None, help="Base model path")
+     parser.add_argument("--pt-path", type=str, default=None, help="Custom weights path (.pt)")
+     parser.add_argument("--ref-audio-path", type=str, default=None, help="Default ref audio path")

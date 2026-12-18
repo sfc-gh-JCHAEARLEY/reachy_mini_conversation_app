@@ -1,4 +1,4 @@
-"""Tests for the SnowflakeAgent tool."""
+"""Tests for the SnowflakeAgent tool (SDK-based)."""
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -43,140 +43,82 @@ async def test_missing_query_returns_error(agent, mock_deps):
     assert "error" in result
 
 
-# --- successful query ---
+# --- successful query via brain ---
 
 
 @pytest.mark.asyncio
 async def test_successful_query(agent, mock_deps):
-    """Successful query returns wrapped response."""
-    mock_mcp = AsyncMock()
-    mock_mcp.query_snowflake_agent = AsyncMock(return_value={"data": "results"})
-    agent._mcp_client = mock_mcp
+    """Successful query returns response from brain.ask()."""
+    mock_brain = AsyncMock()
+    mock_brain.ask = AsyncMock(return_value={
+        "response": "Top customers are A, B, C.",
+        "summary": "Top customers are A, B, C.",
+        "charts": [],
+        "sql": ["SELECT * FROM customers LIMIT 5"],
+    })
+    agent._brain = mock_brain
 
     result = await agent(mock_deps, query="top 5 customers")
-    assert result == {"response": {"data": "results"}}
-    mock_mcp.query_snowflake_agent.assert_awaited_once_with(
-        query="top 5 customers",
-        context=None,
-    )
+    assert result["response"] == "Top customers are A, B, C."
+    assert result["sql"] == ["SELECT * FROM customers LIMIT 5"]
+    mock_brain.ask.assert_awaited_once_with("top 5 customers")
+
+
+# --- brain exception ---
 
 
 @pytest.mark.asyncio
-async def test_query_with_context(agent, mock_deps):
-    """Query with context passes it through to MCP client."""
-    mock_mcp = AsyncMock()
-    mock_mcp.query_snowflake_agent = AsyncMock(return_value={"data": "ok"})
-    agent._mcp_client = mock_mcp
+async def test_brain_exception_returns_error(agent, mock_deps):
+    """Exception from brain.ask() is caught and returned as error."""
+    mock_brain = AsyncMock()
+    mock_brain.ask = AsyncMock(side_effect=Exception("SDK connection failed"))
+    agent._brain = mock_brain
 
-    result = await agent(mock_deps, query="follow up", context="previous chat")
-    mock_mcp.query_snowflake_agent.assert_awaited_once_with(
-        query="follow up",
-        context="previous chat",
-    )
-
-
-@pytest.mark.asyncio
-async def test_empty_context_sent_as_none(agent, mock_deps):
-    """Empty string context is sent as None."""
-    mock_mcp = AsyncMock()
-    mock_mcp.query_snowflake_agent = AsyncMock(return_value={"data": "ok"})
-    agent._mcp_client = mock_mcp
-
-    await agent(mock_deps, query="test", context="")
-    mock_mcp.query_snowflake_agent.assert_awaited_once_with(
-        query="test",
-        context=None,
-    )
-
-
-# --- MCP client error responses ---
-
-
-@pytest.mark.asyncio
-async def test_mcp_error_response_propagated(agent, mock_deps):
-    """Error dict from MCP client is returned directly."""
-    mock_mcp = AsyncMock()
-    mock_mcp.query_snowflake_agent = AsyncMock(
-        return_value={"error": "MCP server returned status 500: Internal Server Error"}
-    )
-    agent._mcp_client = mock_mcp
-
-    result = await agent(mock_deps, query="bad query")
+    result = await agent(mock_deps, query="test query")
     assert "error" in result
-    assert "500" in result["error"]
-
-
-# --- MCP client exceptions ---
-
-
-@pytest.mark.asyncio
-async def test_mcp_client_exception(agent, mock_deps):
-    """Exception from MCP client is caught and returned as error."""
-    mock_mcp = AsyncMock()
-    mock_mcp.query_snowflake_agent = AsyncMock(side_effect=Exception("connection failed"))
-    agent._mcp_client = mock_mcp
-
-    result = await agent(mock_deps, query="test")
-    assert "error" in result
-    assert "connection failed" in result["error"]
+    assert "SDK connection failed" in result["error"]
 
 
 # --- lazy initialization ---
 
 
 @pytest.mark.asyncio
-async def test_lazy_init_creates_client(agent, mock_deps):
-    """MCP client is lazily initialized on first call."""
-    assert agent._mcp_client is None
+async def test_lazy_init_creates_brain(agent, mock_deps):
+    """Brain is lazily initialized on first call."""
+    assert agent._brain is None
 
-    mock_instance = AsyncMock()
-    mock_instance.query_snowflake_agent = AsyncMock(return_value={"ok": True})
+    mock_brain = AsyncMock()
+    mock_brain.ask = AsyncMock(return_value={
+        "response": "ok",
+        "summary": "ok",
+        "charts": [],
+        "sql": [],
+    })
 
     with patch("reachy_mini_conversation_app.tools.snowflake_agent.config") as mock_config:
-        mock_config.SNOWFLAKE_MCP_SERVER_URL = "https://test.com/mcp"
-        mock_config.SNOWFLAKE_MCP_PAT = "test-pat"
-        mock_config.SNOWFLAKE_MCP_VERIFY_SSL = True
-        # Ensure Cortex Agent path is skipped (empty config)
-        mock_config.SNOWFLAKE_AGENT_HOST = ""
-        mock_config.SNOWFLAKE_AGENT_DATABASE = ""
-        mock_config.SNOWFLAKE_AGENT_SCHEMA = ""
-        mock_config.SNOWFLAKE_AGENT_NAME = ""
+        mock_config.SNOWFLAKE_CONNECTION = "test-conn"
         mock_config.AGENT_BACKEND_URL = ""
 
-        with patch.dict(
-            "sys.modules",
-            {"reachy_mini_conversation_app.mcp_client": MagicMock(MCPClient=MagicMock(return_value=mock_instance))},
-        ) as mocked_modules:
-            MCPClientMock = mocked_modules["reachy_mini_conversation_app.mcp_client"].MCPClient
-
+        with patch(
+            "reachy_mini_conversation_app.cortex_sdk_brain.get_brain",
+            return_value=mock_brain,
+        ):
             result = await agent(mock_deps, query="test")
-
-            MCPClientMock.assert_called_once_with(
-                "https://test.com/mcp",
-                pat="test-pat",
-                verify_ssl=True,
-            )
+            assert result["response"] == "ok"
 
 
 @pytest.mark.asyncio
 async def test_lazy_init_import_error(agent, mock_deps):
     """ImportError during lazy init returns error."""
-    agent._mcp_client = None
+    agent._brain = None
 
     with patch("reachy_mini_conversation_app.tools.snowflake_agent.config") as mock_config:
-        mock_config.SNOWFLAKE_MCP_SERVER_URL = "https://test.com"
-        mock_config.SNOWFLAKE_MCP_PAT = ""
-        mock_config.SNOWFLAKE_MCP_VERIFY_SSL = True
+        mock_config.SNOWFLAKE_CONNECTION = "test-conn"
+        mock_config.AGENT_BACKEND_URL = ""
 
-        # Remove the module so the lazy import fails
-        import sys
-        saved = sys.modules.pop("reachy_mini_conversation_app.mcp_client", None)
-        with patch.dict("sys.modules", {"reachy_mini_conversation_app.mcp_client": None}):
+        with patch.dict("sys.modules", {"reachy_mini_conversation_app.cortex_sdk_brain": None}):
             result = await agent(mock_deps, query="test")
             assert "error" in result
-        # Restore
-        if saved is not None:
-            sys.modules["reachy_mini_conversation_app.mcp_client"] = saved
 
 
 # --- tool spec ---

@@ -26,7 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from agent_app.cortex_agent_client import AgentResponse, CortexAgentClient
+from reachy_mini_conversation_app.cortex_sdk_brain import ReachyBrain, get_brain
 
 logger = logging.getLogger(__name__)
 
@@ -87,36 +87,18 @@ class EventBus:
 
 history: list[Message] = []
 event_bus = EventBus()
-agent_client: Optional[CortexAgentClient] = None
+brain: Optional[ReachyBrain] = None
 
 
-def _get_agent_client() -> CortexAgentClient:
-    global agent_client
-    if agent_client is not None:
-        return agent_client
+def _get_brain() -> ReachyBrain:
+    global brain
+    if brain is not None:
+        return brain
 
-    host = os.getenv("SNOWFLAKE_AGENT_HOST", "")
-    database = os.getenv("SNOWFLAKE_AGENT_DATABASE", "")
-    schema = os.getenv("SNOWFLAKE_AGENT_SCHEMA", "")
-    agent_name = os.getenv("SNOWFLAKE_AGENT_NAME", "")
-    pat = os.getenv("SNOWFLAKE_MCP_PAT", "")
-
-    if not all([host, database, schema, agent_name, pat]):
-        raise ValueError(
-            "Missing Cortex Agent config. Set SNOWFLAKE_AGENT_HOST, "
-            "SNOWFLAKE_AGENT_DATABASE, SNOWFLAKE_AGENT_SCHEMA, "
-            "SNOWFLAKE_AGENT_NAME, and SNOWFLAKE_MCP_PAT in .env"
-        )
-
-    agent_client = CortexAgentClient(
-        host=host,
-        database=database,
-        schema=schema,
-        agent_name=agent_name,
-        pat=pat,
-    )
-    logger.info(f"Cortex Agent client initialized: {agent_name} at {database}.{schema}")
-    return agent_client
+    connection = os.getenv("SNOWFLAKE_CONNECTION", "")
+    brain = get_brain(connection=connection)
+    logger.info(f"ReachyBrain initialized with connection: {connection}")
+    return brain
 
 
 # ---------------------------------------------------------------------------
@@ -171,11 +153,10 @@ async def query(req: QueryRequest):
         "query": req.query,
     })
 
-    # Query Cortex Agent (runs in thread to avoid blocking)
+    # Query via ReachyBrain (async, no executor needed)
     try:
-        client = _get_agent_client()
-        loop = asyncio.get_event_loop()
-        response: AgentResponse = await loop.run_in_executor(None, client.query, req.query)
+        b = _get_brain()
+        result = await b.ask(req.query)
     except Exception as e:
         error_text = f"Error: {e}"
         error_msg = Message(role="system", content=error_text, source="backend")
@@ -186,30 +167,28 @@ async def query(req: QueryRequest):
     # Record assistant response
     assistant_msg = Message(
         role="assistant",
-        content=response.full_text,
+        content=result.get("response", ""),
         source="cortex_agent",
-        charts=response.charts,
-        sql=response.sql_statements,
+        charts=result.get("charts", []),
+        sql=result.get("sql", []),
     )
     history.append(assistant_msg)
 
     # Broadcast response
     await event_bus.publish({
         "type": "agent_response",
-        "text": response.full_text,
-        "summary": response.summary(),
-        "charts": response.charts,
-        "sql": response.sql_statements,
+        "text": result.get("response", ""),
+        "summary": result.get("summary", ""),
+        "charts": result.get("charts", []),
+        "sql": result.get("sql", []),
         "source": req.source,
-        "thread_id": response.thread_id,
     })
 
     return {
-        "text": response.full_text,
-        "summary": response.summary(),
-        "charts": response.charts,
-        "sql": response.sql_statements,
-        "thread_id": response.thread_id,
+        "text": result.get("response", ""),
+        "summary": result.get("summary", ""),
+        "charts": result.get("charts", []),
+        "sql": result.get("sql", []),
     }
 
 
@@ -275,11 +254,12 @@ async def get_history():
 
 @app.post("/reset")
 async def reset(req: ResetRequest = ResetRequest()):
-    """Clear conversation history and reset thread."""
-    global agent_client
+    """Clear conversation history and reset brain session."""
+    global brain
     history.clear()
-    if agent_client is not None:
-        agent_client.thread_id = None
+    if brain is not None:
+        await brain.close()
+        brain = None
 
     await event_bus.publish({"type": "reset"})
     return {"status": "ok"}
@@ -294,4 +274,5 @@ if __name__ == "__main__":
 
     logging.basicConfig(level=logging.INFO)
     port = int(os.getenv("AGENT_BACKEND_PORT", "8502"))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    host = os.getenv("AGENT_BACKEND_HOST", "127.0.0.1")
+    uvicorn.run(app, host=host, port=port)
